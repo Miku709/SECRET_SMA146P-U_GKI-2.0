@@ -1,0 +1,98 @@
+name: Build SM-A146P kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      root_flavor:
+        description: Root manager to integrate and build
+        type: choice
+        options: [next, finasu, sukisu, kazesu, bakasu, all]
+        default: next
+        required: true
+      droidspaces:
+        description: Apply DroidSpaces kernel compatibility and configuration
+        type: boolean
+        default: true
+        required: true
+
+  push:
+    branches: [rebuild-workflow]
+    paths:
+      - "build_kernel.sh"
+      - "scripts/**"
+      - ".github/workflows/build-kernel.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: SM-A146P / 6.6.127 / ${{ matrix.root_flavor }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        root_flavor: ${{ fromJSON(inputs.root_flavor == 'all' && '["next","finasu","sukisu","kazesu","bakasu"]' || format('["{0}"]', inputs.root_flavor || 'next')) }}
+
+    env:
+      KSU: ${{ matrix.root_flavor }}
+      DROIDSPACES_ENABLED: ${{ github.event_name != 'workflow_dispatch' || inputs.droidspaces }}
+
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Check out kernel source and build scripts
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            bc bison build-essential cpio curl device-tree-compiler dwarves flex git \
+            libelf-dev libncurses-dev libssl-dev lz4 make \
+            libxml2-utils python3 rsync unzip zip zstd \
+            binutils-aarch64-linux-gnu
+
+      - name: Validate workflow inputs and scripts
+        run: |
+          set -euo pipefail
+          bash -n build_kernel.sh
+          bash -n scripts/build_ksu.sh
+          bash -n scripts/build_samsung_kleaf.sh
+          bash -n scripts/prepare_kleaf.sh
+          bash -n scripts/resolve_manager_version.sh
+          bash -n scripts/check_kernel_config.sh
+          bash -n scripts/package_kernel.sh
+          bash -n scripts/tests/test_build_workflow.sh
+          bash -n scripts/tests/test_droidspaces_patch.sh
+          bash -n scripts/tests/test_kleaf_manager_injection.sh
+          bash -n scripts/tests/test_manager_versions.sh
+          bash -n scripts/tests/test_config_audit.sh
+          bash scripts/tests/test_build_workflow.sh
+          bash scripts/tests/test_droidspaces_patch.sh
+          bash scripts/tests/test_kleaf_manager_injection.sh
+          bash scripts/tests/test_manager_versions.sh
+          bash scripts/tests/test_config_audit.sh
+
+      - name: Download pinned Samsung KLEAF toolchain and dependencies
+        run: bash scripts/prepare_kleaf.sh
+
+      - name: Build kernel, verify configuration, and package
+        run: bash build_kernel.sh
+
+      - name: Upload kernel package and build audit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sm-a146p-6.6.127-${{ matrix.root_flavor }}
+          path: |
+            out/dist/*
+          if-no-files-found: warn
+          retention-days: 14
