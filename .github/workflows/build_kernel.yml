@@ -1,0 +1,387 @@
+name: BUILD / BULLSHT
+
+on:
+  workflow_dispatch:
+    inputs:
+      root_flavor:
+        description: Select Kernel
+        type: choice
+        options: [ksun, finasu, sukisu, kazesu, bakasu, all]
+        default: all
+        required: true
+     
+      susfs:
+        description: SUSFS
+        type: boolean
+        default: true
+        required: true
+
+      nomount:
+        description: NoMount
+        type: boolean
+        default: true
+        required: true      
+
+      droidspaces:
+        description: DroidSpaces
+        type: boolean
+        default: true
+        required: true   
+
+      lru_gen:
+        description: Multi-Gen
+        type: boolean
+        default: true
+        required: true
+
+      lru_gen_enabled:
+        description: Multi-Gen LRU
+        type: boolean
+        default: true 
+        required: true
+
+      zram_lz4:
+        description: ZRAM LZ4
+        type: boolean
+        default: true
+        required: true
+
+      zram_zstd:
+        description: ZRAM ZSTD
+        type: boolean
+        default: true
+        required: true
+
+      zram:
+        description: ZRAM and ZSMALLOC
+        type: boolean
+        default: true
+        required: true
+      
+      iosched_bfq:
+        description: BFQ I/O
+        type: boolean
+        default: true
+        required: true
+
+      mq_iosched_kyber:
+        description: Kyber I/O
+        type: boolean
+        default: true
+        required: true
+
+      mq_iosched_deadline:
+        description: MQ-deadline I/O
+        type: boolean
+        default: true
+        required: true
+
+      schedstats:
+        description: scheduler
+        type: boolean
+        default: true
+        required: true
+
+      hz_1000:
+        description: 1000Hz
+        type: boolean
+        default: true
+        required: true
+
+      preempt:
+        description: full kernel
+        type: boolean
+        default: true
+        required: true
+
+      tcp_bbr:
+        description: BBR TCP
+        type: boolean
+        default: true
+        required: true
+
+      net_sch_fq:
+        description: Fair
+        type: boolean
+        default: true
+        required: true
+
+      compiler_o2:
+        description: compiler optimization
+        type: boolean
+        default: true
+        required: true
+      
+      config_only:
+        description: config_only
+        type: boolean
+        default: false
+        required: true
+
+      generate_manifest:
+        description: upload build_manifest
+        type: boolean
+        default: false
+        required: true
+      
+      performance_profile:
+        description: Kernel performance profile
+        type: choice
+        options: [balanced, performance, none]
+        default: balanced
+        required: true
+
+  
+permissions:
+  contents: read
+
+env:
+  CLANG_VERSION: r510928
+  CLANG_REF: android-15.0.0_r1
+
+jobs:
+  build:
+    name: Build ${{ matrix.ksu }}
+    strategy:
+      fail-fast: false
+      matrix:
+        ksu: ${{ fromJSON(github.event_name != 'workflow_dispatch' && '["next","finasu","sukisu","kazesu","bakasu"]' || inputs.root_flavor == 'all' && '["next","finasu","sukisu","kazesu","bakasu"]' || inputs.root_flavor == 'ksun' && '["next"]' || format('["{0}"]', inputs.root_flavor || 'finasu')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      KSU: ${{ matrix.ksu }}
+
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y -qq \
+            bc bison flex libssl-dev libelf-dev lz4 cpio dwarves \
+            python3 git curl zip unzip kmod binutils-aarch64-linux-gnu ccache
+
+      - name: Cache AOSP Clang
+        id: clang-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/clang
+          key: clang-${{ env.CLANG_VERSION }}-${{ env.CLANG_REF }}
+
+      - name: Download AOSP Clang
+        if: steps.clang-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/clang
+          curl -fL --retry 5 --retry-delay 10 -o clang.tgz \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/tags/${CLANG_REF}/clang-${CLANG_VERSION}.tar.gz"
+          tar xzf clang.tgz -C ~/clang
+          rm clang.tgz
+
+      - name: Configure ccache
+        run: |
+          mkdir -p "$HOME/.cache/ccache"
+          echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=5G" >> "$GITHUB_ENV"
+
+      - name: Cache kernel ccache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ runner.os }}-${{ env.CLANG_VERSION }}-${{ matrix.ksu }}-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ env.CLANG_VERSION }}-${{ matrix.ksu }}-        
+
+          
+      - name: Validate build scripts and flavor configuration
+        run: |
+          bash scripts/tests/test_build_config_assets.sh
+          bash scripts/tests/test_droidspaces_patch.sh
+          bash scripts/tests/test_optional_kernel_config.sh
+          bash scripts/tests/test_package_build_output.sh
+          bash -n scripts/repack_boot_img.sh scripts/package_build_output.sh
+
+      - name: Build kernel
+        env:
+          KERNEL_VERSION: "6.6.127"
+          SUSFS_ENABLED: ${{ inputs.susfs }}
+          NOMOUNT_ENABLED: ${{ inputs.nomount }}
+          SUSFS_REF: f98f08223bbf469cc0a1542166383d253557fc32
+          NOMOUNT_REF: v2.3.1
+          DROIDSPACES_ENABLED: ${{ github.event_name != 'workflow_dispatch' || inputs.droidspaces }}
+          DROIDSPACES_CONFIG: out/droidspaces.config
+          PERFORMANCE_PROFILE: ${{ inputs.performance_profile || 'performance' }}
+          LRU_GEN_ENABLED: ${{ inputs.lru_gen }}
+          LRU_GEN_DEFAULT_ENABLED: ${{ inputs.lru_gen_enabled }}
+          ZRAM_LZ4_ENABLED: ${{ inputs.zram_lz4 }}
+          ZRAM_ZSTD_ENABLED: ${{ inputs.zram_zstd }}
+          ZRAM_ENABLED: ${{ inputs.zram }}
+          IOSCHED_BFQ_ENABLED: ${{ inputs.iosched_bfq }}
+          MQ_IOSCHED_KYBER_ENABLED: ${{ inputs.mq_iosched_kyber }}
+          MQ_IOSCHED_DEADLINE_ENABLED: ${{ inputs.mq_iosched_deadline }}
+          SCHEDSTATS_ENABLED: ${{ inputs.schedstats }}
+          HZ_1000_ENABLED: ${{ inputs.hz_1000 }}
+          PREEMPT_ENABLED: ${{ inputs.preempt }}
+          TCP_BBR_ENABLED: ${{ inputs.tcp_bbr }}
+          NET_SCH_FQ_ENABLED: ${{ inputs.net_sch_fq }}
+          COMPILER_O2_ENABLED: ${{ inputs.compiler_o2 }}                   
+          CONFIG_ONLY: ${{ inputs.config_only && '1' || '0' }}
+          GENERATE_MANIFEST: ${{ inputs.generate_manifest && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          echo "Building root flavor: $KSU"
+          echo "Performance profile: $PERFORMANCE_PROFILE"
+          echo "DroidSpaces enabled: $DROIDSPACES_ENABLED"
+          echo "Config-only mode: $CONFIG_ONLY"
+
+          export CLANG_DIR="$HOME/clang"
+          ./build_kernel.sh
+
+          if [ "$CONFIG_ONLY" = "1" ]; then
+              test -s out/dist/kernel.config
+          echo "Config-only generation completed"
+          else
+              test -s out/dist/Image
+              test -s out/dist/kernel.release
+              test -s out/dist/kernel.config
+
+          if [ "$GENERATE_MANIFEST" = "1" ]; then
+              test -s out/dist/build-manifest.txt
+            fi
+          fi
+
+      - name: Show ccache statistics
+        if: always()
+        run: ccache -s || true
+          
+      - name: Upload configuration-only output
+        if: ${{ success() && inputs.config_only }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: CONFIG-ONLY-${{ matrix.ksu }}
+          path: out/dist/kernel.config
+          if-no-files-found: error
+          compression-level: 0
+          
+      - name: Resolve package name
+        if: ${{ !inputs.config_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          manager_info="$(bash scripts/resolve_manager_version.sh "$GITHUB_WORKSPACE" "$KSU")"
+          while IFS='=' read -r key value; do
+            case "$key" in
+              ROOT_LABEL) ROOT_LABEL="$value" ;;
+              ROOT_VERSION) ROOT_VERSION="$value" ;;
+              ROOT_COMMIT) ROOT_COMMIT="$value" ;;
+            esac
+          done <<< "$manager_info"
+          test -n "$ROOT_LABEL"
+          test -n "$ROOT_VERSION"
+          test -n "$ROOT_COMMIT"
+                    KREL="$(cat out/dist/kernel.release)"
+
+            AK3_FILENAME="$(
+            bash scripts/resolve_anykernel_filename.sh \
+              "$ROOT_LABEL" "$ROOT_VERSION" "$KREL" \
+              "${{ inputs.susfs }}" \
+              "${{ inputs.nomount }}"
+          )"
+
+          {
+            echo "ROOT_LABEL=$ROOT_LABEL"
+            echo "ROOT_VERSION=$ROOT_VERSION"
+            echo "ROOT_COMMIT=$ROOT_COMMIT"
+            echo "AK3_FILENAME=$AK3_FILENAME"
+          } >> "$GITHUB_ENV"
+
+          echo "Root flavor: $ROOT_LABEL"
+          echo "Root version: $ROOT_VERSION"
+          echo "Root source commit: $ROOT_COMMIT"
+          echo "Kernel release: $KREL"
+          echo "AnyKernel output: $AK3_FILENAME"
+          {
+            echo "ROOT_LABEL=$ROOT_LABEL"
+            echo "ROOT_VERSION=$ROOT_VERSION"
+            echo "ROOT_COMMIT=$ROOT_COMMIT"
+            echo "AK3_FILENAME=$AK3_FILENAME"
+          } >> "$GITHUB_ENV"
+          echo "Root flavor: $ROOT_LABEL"
+          echo "Root version: $ROOT_VERSION"
+          echo "Root source commit: $ROOT_COMMIT"
+          echo "AnyKernel output: $AK3_FILENAME"
+
+      - name: Install Android boot-image tool
+        if: ${{ success() && !inputs.config_only }}
+        run: |
+          set -euo pipefail
+          magisk_version="v31.1"
+          apk="Magisk-${magisk_version}.apk"
+          curl -fL --retry 5 --retry-delay 10 \
+            "https://github.com/topjohnwu/Magisk/releases/download/${magisk_version}/${apk}" \
+            -o "$RUNNER_TEMP/$apk"
+          unzip -p "$RUNNER_TEMP/$apk" lib/x86_64/libmagiskboot.so \
+            > "$RUNNER_TEMP/magiskboot"
+          chmod +x "$RUNNER_TEMP/magiskboot"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Package AnyKernel3
+        if: ${{ success() && !inputs.config_only }}
+        run: |
+          set -euo pipefail
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
+          rm -rf ak3/.git ak3/.github ak3/modules ak3/patch ak3/ramdisk ak3/README.md
+          cp scripts/anykernel/anykernel.sh ak3/anykernel.sh
+          cp out/dist/Image ak3/Image
+          (
+            cd ak3
+            zip -r9 "../out/dist/${AK3_FILENAME}" . -x '*.placeholder'
+          )
+          test -s "out/dist/${AK3_FILENAME}"
+          unzip -t "out/dist/${AK3_FILENAME}"
+          unzip -Z1 "out/dist/${AK3_FILENAME}" | grep -Fxq anykernel.sh
+          unzip -Z1 "out/dist/${AK3_FILENAME}" | grep -Fxq Image
+          unzip -Z1 "out/dist/${AK3_FILENAME}" | grep -Fxq tools/ak3-core.sh
+          ls -lh "out/dist/${AK3_FILENAME}"
+
+      - name: Repack stock boot image
+        if: ${{ success() && !inputs.config_only }}
+        run: bash scripts/repack_boot_img.sh
+
+      - name: Package complete build output
+        if: ${{ success() && !inputs.config_only }}
+        run: |
+          set -euo pipefail
+          OUTPUT_FILENAME="$(
+            bash scripts/package_build_output.sh \
+              "$ROOT_LABEL" "$(cat out/dist/kernel.release)" "out/dist/$AK3_FILENAME"
+          )"
+          echo "OUTPUT_FILENAME=$OUTPUT_FILENAME" >> "$GITHUB_ENV"
+          ls -lh "out/dist/$OUTPUT_FILENAME"
+
+      - name: Upload complete build output
+        if: ${{ success() && !inputs.config_only }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ env.OUTPUT_FILENAME }}
+          path: out/dist/${{ env.OUTPUT_FILENAME }}
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload build manifest
+        if: ${{ success() && !inputs.config_only && inputs.generate_manifest }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: SM-A146P-${{ env.ROOT_LABEL }}-BUILD-MANIFEST
+          path: out/dist/build-manifest.txt
+          if-no-files-found: error
+          compression-level: 0

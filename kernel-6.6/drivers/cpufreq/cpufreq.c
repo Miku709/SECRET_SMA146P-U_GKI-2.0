@@ -32,6 +32,7 @@
 #include <linux/units.h>
 #include <trace/events/power.h>
 #include <trace/hooks/cpufreq.h>
+#include <linux/string.h>
 
 static LIST_HEAD(cpufreq_policy_list);
 
@@ -712,9 +713,15 @@ static unsigned int cpufreq_parse_policy(char *str_governor)
  */
 static struct cpufreq_governor *cpufreq_parse_governor(char *str_governor)
 {
-	struct cpufreq_governor *t;
+    struct cpufreq_governor *t;
 
-	t = get_governor(str_governor);
+    /*
+     * Redirect MediaTek vendor governor requests to schedutil.
+     */
+    if (!strcmp(str_governor, "sugov_ext"))
+        strscpy(str_governor, "schedutil", CPUFREQ_NAME_LEN);
+
+    t = get_governor(str_governor);
 	if (t)
 		return t;
 

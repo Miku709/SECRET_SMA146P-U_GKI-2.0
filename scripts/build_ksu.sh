@@ -14,14 +14,14 @@ case "$KSU" in
     sukisu)
         KSU_MODE="builtin"
         KSU_REF="${KSU_REF:-}"
-        KSU_BRANCH="${KSU_BRANCH:-main}"
-        KSU_REPO="${KSU_REPO:-https://github.com/SukiSU-Nova/SukiSU-Nova.git}"
+        KSU_BRANCH="${KSU_BRANCH:-builtin}"
+        KSU_REPO="${KSU_REPO:-https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git}"
         KSU_DIRNAME="SukiSU-Nova"
         ;;
     next)
         KSU_MODE="builtin"
         KSU_REF="${KSU_REF:-}"
-        KSU_BRANCH="dev"
+        KSU_BRANCH="${KSU_BRANCH:-dev-susfs}"
         KSU_REPO="${KSU_REPO:-https://github.com/pershoot/KernelSU-Next.git}"
         KSU_DIRNAME="KernelSU-Next"
         ;;
@@ -57,7 +57,19 @@ OUT_DIR="${OUT_DIR:-$ROOT/out}"
 DROIDSPACES_ENABLED="${DROIDSPACES_ENABLED:-true}"
 DROIDSPACES_CONFIG="${DROIDSPACES_CONFIG:-$OUT_DIR/droidspaces.config}"
 PERFORMANCE_PROFILE="${PERFORMANCE_PROFILE:-performance}"
-KERNEL_VERSION="${KERNEL_VERSION:-6.6.127}"
+LRU_GEN_ENABLED="${LRU_GEN_ENABLED:-false}"
+LRU_GEN_DEFAULT_ENABLED="${LRU_GEN_DEFAULT_ENABLED:-false}"
+ZRAM_LZ4_ENABLED="${ZRAM_LZ4_ENABLED:-false}"
+ZRAM_ZSTD_ENABLED="${ZRAM_ZSTD_ENABLED:-false}"
+IOSCHED_BFQ_ENABLED="${IOSCHED_BFQ_ENABLED:-false}"
+MQ_IOSCHED_KYBER_ENABLED="${MQ_IOSCHED_KYBER_ENABLED:-false}"
+MQ_IOSCHED_DEADLINE_ENABLED="${MQ_IOSCHED_DEADLINE_ENABLED:-false}"
+SCHEDSTATS_ENABLED="${SCHEDSTATS_ENABLED:-false}"
+SUSFS_ENABLED="${SUSFS_ENABLED:-true}"
+NOMOUNT_ENABLED="${NOMOUNT_ENABLED:-true}"
+SUSFS_REF="${SUSFS_REF:-f98f08223bbf469cc0a1542166383d253557fc32}"
+NOMOUNT_REF="${NOMOUNT_REF:-v2.3.1}"
+KERNEL_LOCALVERSION="6.6-127-dirty-A146PXXSMEZK1-MIKU"
 
 BUILD_OBJ="$OUT_DIR/obj"
 DIST="$OUT_DIR/dist"
@@ -70,6 +82,16 @@ die() {
     printf '\033[1;31mERROR: %s\033[0m\n' "$*" >&2
     exit 1
 }
+
+case "$SUSFS_ENABLED" in
+    true|false) ;;
+    *) die "SUSFS_ENABLED must be true or false" ;;
+esac
+
+case "$NOMOUNT_ENABLED" in
+    true|false) ;;
+    *) die "NOMOUNT_ENABLED must be true or false" ;;
+esac
 
 case "$DROIDSPACES_ENABLED" in
     true|false) ;;
@@ -140,7 +162,7 @@ log "Kernel source tree and Git commit are unchanged"
 # Kernel branding
 # ---------------------------------------------------------
 
-KERNEL_LOCALVERSION="-android15-8-A146PXXULEZJ3-dirty-MAJESTY"
+KERNEL_LOCALVERSION="-A146PXXSMEZK1-dirty-MIKU"
 
 log "Kernel source commit: $KERNEL_COMMIT"
 log "Kernel source status: ${KERNEL_DIRTY:-clean}"
@@ -228,26 +250,25 @@ resolve_source() {
 # ---------------------------------------------------------
 # SukiSU-Nova kernel/manager version synchronization
 # ---------------------------------------------------------
-
 validate_sukisu_version() {
     local kbuild="$KSU_SRC/kernel/Kbuild"
-    local version_file="$KSU_SRC/manager/build.gradle.kts"
+    local version_file="$KSU_SRC/kernel/kbuild-config/version.mk"
 
     log "Validating SukiSU-Nova upstream version configuration"
 
-    [ -f "$kbuild" ] || die "SukiSU kernel/Kbuild missing: $kbuild"
-    [ -f "$version_file" ] || die "SukiSU version configuration missing: $version_file"
+    [ -f "$kbuild" ] ||
+        die "SukiSU kernel/Kbuild missing: $kbuild"
 
-    grep -Eq 'val major = [0-9]+' "$version_file" ||
-        die "SukiSU version major is missing"
-    grep -Eq 'val end = [0-9]+' "$version_file" ||
-        die "SukiSU version offset is missing"
-    grep -Fq 'return major * 10000 + commitCount + end' "$version_file" ||
-        die "Unrecognized SukiSU version formula"
-    grep -Fq '"rev-list", "--count", "HEAD"' "$version_file" ||
-        die "Unrecognized SukiSU commit-count method"
+    [ -f "$version_file" ] ||
+        die "SukiSU version configuration missing: $version_file"
 
-    log "SukiSU upstream version formula verified"
+    grep -Eq '^[[:space:]]*VERSION_BASE[[:space:]]*:?=[[:space:]]*[0-9]+' "$version_file" ||
+        die "SukiSU VERSION_BASE missing"
+
+    grep -Eq '^[[:space:]]*VERSION_OFFSET[[:space:]]*:?=[[:space:]]*-?[0-9]+' "$version_file" ||
+        die "SukiSU VERSION_OFFSET missing"
+
+    log "SukiSU upstream version configuration verified"
 }
 # ---------------------------------------------------------
 # Built-in integration hooks
@@ -449,6 +470,7 @@ case "$KSU" in
         ;;
 
     esac
+
 # ---------------------------------------------------------
 # Droidspaces integration
 # ---------------------------------------------------------
@@ -462,7 +484,89 @@ cleanup_build_edits() {
             "$ROOT/scripts/patches/droidspaces-fix-sysvipc-kabi.patch"
     fi
 }
-trap cleanup_build_edits EXIT
+cleanup_build_edits() {
+    local exit_code=$?
+
+    rm -f "$KERNEL_DIR/drivers/kernelsu" || true
+    restore_hooks || true
+
+    if [ "$PATCH_APPLIED_BY_BUILD" = 1 ]; then
+        if ! git -C "$ROOT" apply --unidiff-zero --reverse \
+            --directory=kernel-6.6 \
+            "$ROOT/scripts/patches/droidspaces-fix-sysvipc-kabi.patch"; then
+            echo "WARNING: DroidSpaces patch cleanup failed; preserving build result."
+        fi
+    fi
+
+    return "$exit_code"
+}
+
+# ---------------------------------------------------------
+# SUSFS integration
+# ---------------------------------------------------------
+
+SUSFS_ACTIVE=0
+
+if [ "$SUSFS_ENABLED" = "true" ]; then
+    case "$KSU" in
+        next|finasu|sukisu|bakasu)
+            SUSFS_ACTIVE=1
+            ;;
+        kazesu)
+            log "SUSFS skipped for KazeSU: integration not supported"
+            ;;
+    esac
+fi
+
+if [ "$SUSFS_ACTIVE" = 1 ]; then
+    log "Preparing SUSFS for $KSU"
+
+    bash "$ROOT/scripts/susfs/prepare_susfs.sh" \
+        "$KERNEL_DIR" "$KSU_SRC" "$KSU"
+fi
+
+# ---------------------------------------------------------
+# NoMount integration
+# ---------------------------------------------------------
+
+if [ "$NOMOUNT_ENABLED" = "true" ]; then
+    log "Applying NoMount kernel integration"
+
+    NOMOUNT_SETUP="$OUT_DIR/nomount-setup.sh"
+    mkdir -p "$OUT_DIR"
+
+    curl -fL --retry 3 --retry-delay 5 \
+        "https://raw.githubusercontent.com/maxsteeel/nomount/${NOMOUNT_REF}/kernel/setup.sh" \
+        -o "$NOMOUNT_SETUP"
+
+    [ -s "$NOMOUNT_SETUP" ] ||
+        die "NoMount setup script download failed"
+
+    chmod +x "$NOMOUNT_SETUP"
+
+    (
+        cd "$KERNEL_DIR"
+        bash "$NOMOUNT_SETUP" "$NOMOUNT_REF"
+    )
+
+    [ -f "$KERNEL_DIR/fs/nomount/Kconfig" ] ||
+        die "NoMount Kconfig missing"
+
+    [ -f "$KERNEL_DIR/fs/nomount/Makefile" ] ||
+        die "NoMount Makefile missing"
+
+    [ -L "$KERNEL_DIR/fs/nomount" ] ||
+        die "NoMount source symlink missing"
+
+    [ -s "$KERNEL_DIR/NoMount/kernel/src/nomount.c" ] ||
+        die "NoMount source file missing"
+
+    grep -q 'config NOMOUNT' "$KERNEL_DIR/fs/nomount/Kconfig" ||
+        die "CONFIG_NOMOUNT definition missing"
+
+    log "NoMount integration verified"
+fi
+
 
 if [ "$DROIDSPACES_ENABLED" = "true" ]; then
     log "Applying Droidspaces compatibility patch"
@@ -502,6 +606,7 @@ MAKE_ARGS=(
     ARCH=arm64
     LLVM=1
     LLVM_IAS=1
+    CC="ccache clang"
     CROSS_COMPILE=aarch64-linux-gnu-
     KCFLAGS="-D__ANDROID_COMMON_KERNEL__"
     DEVICE_MODULES_REL_DIR="$DM_DIR"
@@ -571,6 +676,18 @@ case "$KSU" in
         ;;
 esac
 
+FRAGMENTS+=("$ROOT/scripts/configs/mountify.config")
+if [ "$SUSFS_ACTIVE" = 1 ]; then
+    FRAGMENTS+=("$ROOT/scripts/configs/susfs.config")
+
+    if [ "$KSU" = "bakasu" ]; then
+        FRAGMENTS+=("$ROOT/scripts/configs/bakasu-susfs.config")
+    fi
+fi
+
+if [ "$NOMOUNT_ENABLED" = "true" ]; then
+    FRAGMENTS+=("$ROOT/scripts/configs/nomount.config")
+fi
 [ "$PERFORMANCE_PROFILE" = "performance" ] &&
     FRAGMENTS+=("$ROOT/scripts/configs/performance.config")
 FRAGMENTS+=("$DROIDSPACES_CONFIG")
@@ -590,13 +707,20 @@ KCONFIG_CONFIG="$BUILD_OBJ/.config" \
 
 make "${MAKE_ARGS[@]}" olddefconfig >/dev/null
 
+bash "$ROOT/scripts/configure_optional_kernel_features.sh" apply \
+    "$KERNEL_DIR" "$BUILD_OBJ/.config"
+make "${MAKE_ARGS[@]}" olddefconfig >/dev/null
+bash "$ROOT/scripts/configure_optional_kernel_features.sh" report \
+    "$KERNEL_DIR" "$BUILD_OBJ/.config"
+
 # ---------------------------------------------------------
 # Configuration verification
 # ---------------------------------------------------------
 
 log "Validating kernel configuration"
 
-bash "$ROOT/scripts/check_kernel_config.sh" "$BUILD_OBJ/.config" "$KSU"
+bash "$ROOT/scripts/check_kernel_config.sh" \
+    "$BUILD_OBJ/.config" "$KSU" "$SUSFS_ACTIVE" "$NOMOUNT_ENABLED"
 bash "$ROOT/scripts/verify_droidspaces_config.sh" \
     "$BUILD_OBJ/.config" "$DROIDSPACES_ENABLED"
 
@@ -612,8 +736,10 @@ check_cfg() {
 
 if [ "$PERFORMANCE_PROFILE" = "performance" ]; then
     log "Verifying performance_profile settings"
-    for cfg in CPU_FREQ_GOV_SCHEDUTIL CPU_FREQ_GOV_PERFORMANCE PSI \
-        UCLAMP_TASK UCLAMP_TASK_GROUP SCHEDSTATS; do
+    for cfg in CPU_FREQ_DEFAULT_GOV_SCHEDUTIL \
+    CPU_FREQ_GOV_SCHEDUTIL \
+    CPU_FREQ_GOV_PERFORMANCE \
+    PSI UCLAMP_TASK UCLAMP_TASK_GROUP; do
         check_cfg "$cfg" y
     done
 fi
@@ -654,9 +780,15 @@ case "$KSU" in
 
         ;;
 
-    bakasu)
+  bakasu)
         check_cfg KSU y
-        check_cfg KSU_TRACEPOINT_HOOK n
+
+        if [ "$SUSFS_ACTIVE" = 1 ]; then
+            check_cfg KSU_TRACEPOINT_HOOK n
+        else
+            check_cfg KSU_TRACEPOINT_HOOK y
+        fi
+
         check_cfg KALLSYMS_ALL y
         check_cfg KPROBES y
         check_cfg EXT4_FS y
@@ -738,6 +870,8 @@ if [ "${GENERATE_MANIFEST:-1}" = "1" ]; then
         echo "Root source revision: $KSU_COMMIT"
         echo "Performance profile: $PERFORMANCE_PROFILE"
         echo "DroidSpaces enabled: $DROIDSPACES_ENABLED"
+        echo "SUSFS enabled: $SUSFS_ACTIVE"
+        echo "NoMount enabled: $NOMOUNT_ENABLED"
         echo "Kernel release: $RELEASE"
         echo "Kernel source revision: $(get_revision "$KERNEL_DIR")"
         echo "Device modules revision: $(get_revision "$DM_DIR")"

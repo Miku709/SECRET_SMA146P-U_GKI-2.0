@@ -64,12 +64,11 @@ case "$FLAVOR" in
         echo "FinaSU Manager/kernel version: $VERSION" >&2
         ;;
 
-    sukisu)
+   sukisu)
         BUILD_VERSION_FILE="$ROOT/out/dist/sukisu-version-code.txt"
         BUILD_COMMIT_FILE="$ROOT/out/dist/sukisu-source-commit.txt"
 
         SAVED_COMMIT=""
-
         if [[ -s "$BUILD_COMMIT_FILE" ]]; then
             SAVED_COMMIT="$(cat "$BUILD_COMMIT_FILE")"
         fi
@@ -85,7 +84,7 @@ case "$FLAVOR" in
             }
 
         else
-            VERSION_FILE="$SOURCE/manager/build.gradle.kts"
+            VERSION_FILE="$SOURCE/kernel/kbuild-config/version.mk"
 
             [[ -f "$VERSION_FILE" ]] || {
                 echo "ERROR: SukiSU version configuration missing: $VERSION_FILE" >&2
@@ -94,50 +93,44 @@ case "$FLAVOR" in
 
             VERSION_BASE="$(
                 sed -nE \
-                    's/^[[:space:]]*val major = ([0-9]+).*$/\1/p' \
+                    's/^[[:space:]]*VERSION_BASE[[:space:]]*:?=[[:space:]]*([0-9]+).*$/\1/p' \
                     "$VERSION_FILE" | head -n1
             )"
 
             VERSION_OFFSET="$(
                 sed -nE \
-                    's/^[[:space:]]*val end = ([0-9]+).*$/\1/p' \
+                    's/^[[:space:]]*VERSION_OFFSET[[:space:]]*:?=[[:space:]]*(-?[0-9]+).*$/\1/p' \
                     "$VERSION_FILE" | head -n1
             )"
 
             [[ "$VERSION_BASE" =~ ^[0-9]+$ ]] || {
-                echo "ERROR: Cannot read SukiSU major version." >&2
+                echo "ERROR: Cannot read SukiSU VERSION_BASE." >&2
                 exit 1
             }
 
             [[ "$VERSION_OFFSET" =~ ^-?[0-9]+$ ]] || {
-                echo "ERROR: Cannot read SukiSU version offset." >&2
-                exit 1
-            }
-
-            grep -Fq 'return major * 10000 + commitCount + end' "$VERSION_FILE" || {
-                    echo "ERROR: Unknown SukiSU upstream version formula." >&2
-                    exit 1
-                }
-            grep -Fq '"rev-list", "--count", "HEAD"' "$VERSION_FILE" || {
-                echo "ERROR: Unknown SukiSU commit-count method." >&2
+                echo "ERROR: Cannot read SukiSU VERSION_OFFSET." >&2
                 exit 1
             }
 
             COUNT="$(git -C "$SOURCE" rev-list --count HEAD)"
 
             [[ "$COUNT" =~ ^[0-9]+$ ]] || {
-                echo "ERROR: Cannot count SukiSU upstream commits." >&2
+                echo "ERROR: Cannot count SukiSU commits." >&2
                 exit 1
             }
 
-            VERSION=$((VERSION_BASE * 10000 + COUNT + VERSION_OFFSET))
+            VERSION=$((VERSION_BASE + COUNT + VERSION_OFFSET))
             VERSION_NAME="$(git -C "$SOURCE" describe --tags --always)"
 
             echo "SukiSU version branch: $(git -C "$SOURCE" branch --show-current)" >&2
             echo "SukiSU commit count: $COUNT" >&2
-            echo "SukiSU Manager/kernel version code: $VERSION" >&2
+            echo "SukiSU version base: $VERSION_BASE" >&2
+            echo "SukiSU version offset: $VERSION_OFFSET" >&2
+            echo "SukiSU version code: $VERSION" >&2
         fi
         ;;
+    
     kazesu)
         KBUILD_FILE="$SOURCE/kernel/Kbuild"
         MANAGER_BUILD_FILE="$SOURCE/manager/build.gradle.kts"

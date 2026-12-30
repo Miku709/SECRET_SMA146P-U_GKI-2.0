@@ -26,8 +26,9 @@ grep -q '^CONFIG_HEADERS_INSTALL=y$' "$ROOT/scripts/configs/finasu.config"
 grep -q '^CONFIG_KPROBES=y$' "$ROOT/scripts/configs/sukisu.config"
 grep -q '^CONFIG_KPM=y$' "$ROOT/scripts/configs/kazesu.configs"
 grep -q '^CONFIG_KALLSYMS_ALL=y$' "$ROOT/scripts/configs/bakasu.config"
+grep -q '^CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y$' "$ROOT/scripts/configs/performance.config"
 grep -q '^CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y$' "$ROOT/scripts/configs/performance.config"
-grep -q '^CONFIG_SCHEDSTATS=y$' "$ROOT/scripts/configs/performance.config"
+grep -q '^# CONFIG_SCHEDSTATS is not set$' "$ROOT/scripts/configs/performance.config"
 
 for flavor in next finasu sukisu kazesu bakasu; do
     config="$TMP_DIR/$flavor.config"
@@ -54,13 +55,15 @@ EOF
             printf 'CONFIG_KPM=y\nCONFIG_KALLSYMS_ALL=y\nCONFIG_KPROBE_EVENTS=y\n' >> "$config"
             ;;
         bakasu)
-            printf '# CONFIG_KSU_TRACEPOINT_HOOK is not set\nCONFIG_KALLSYMS_ALL=y\nCONFIG_EXT4_FS=y\n' >> "$config"
+            printf 'CONFIG_KSU_TRACEPOINT_HOOK=y\nCONFIG_KALLSYMS_ALL=y\nCONFIG_EXT4_FS=y\n' >> "$config"
             ;;
     esac
     bash "$ROOT/scripts/check_kernel_config.sh" "$config" "$flavor" >/dev/null
 done
 
 if grep -R -n -E 'CONFIG_[A-Z0-9_]*(SUSFS|NOMOUNT)|CONFIG_NOMOUNT' \
+    --exclude='susfs.config' \
+    --exclude='nomount.config' \
     "$ROOT/scripts/configs" "$ROOT/scripts/anykernel"; then
     echo "Unsupported configuration found in copied build assets" >&2
     exit 1
@@ -88,5 +91,37 @@ for script in \
     "$ROOT/scripts/verify_droidspaces_config.sh"; do
     bash -n "$script"
 done
+
+
+# ---------------------------------------------------------
+# AnyKernel package filename resolver tests
+# ---------------------------------------------------------
+
+RESOLVER="$ROOT/scripts/resolve_anykernel_filename.sh"
+
+ACTUAL_RELEASE="6.6.127-4k-android15-8-A146PXXULEZJ3-dirty-MAJESTY"
+
+EXPECTED="MIKU-SM-A146P-FINASU30001-BUILT-IN-SUSFS-NOMOUNT-6.6.127.zip"
+
+ACTUAL="$(
+    bash "$RESOLVER" FINASU 30001 "$ACTUAL_RELEASE"
+)"
+
+[[ "$ACTUAL" == "$EXPECTED" ]] || {
+    echo "AnyKernel filename resolver returned an unexpected filename." >&2
+    echo "Expected: $EXPECTED" >&2
+    echo "Actual:   $ACTUAL" >&2
+    exit 1
+}
+
+# Reject unrelated kernel versions.
+if bash "$RESOLVER" FINASU 30001 \
+    "6.6.89-test-release" >/dev/null 2>&1; then
+    echo "Resolver incorrectly accepted an unsupported kernel version." >&2
+    exit 1
+fi
+
+echo "AnyKernel package filename resolver tests passed."
+
 
 echo "Root flavor and included configuration assets passed."
