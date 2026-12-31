@@ -1,9 +1,11 @@
+
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_LABEL="${1:?Usage: $0 <root-manager-label> <kernel-release> <anykernel-zip>}"
-KERNEL_RELEASE="${2:?Usage: $0 <root-manager-label> <kernel-release> <anykernel-zip>}"
-ANYKERNEL_ZIP="${3:?Usage: $0 <root-manager-label> <kernel-release> <anykernel-zip>}"
+ROOT_LABEL="${1:?Missing root-manager label}"
+KERNEL_RELEASE="${2:?Missing kernel release}"
+ANYKERNEL_ZIP="${3:?Missing AnyKernel ZIP}"
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST="$ROOT/out/dist"
 BOOT_IMAGE="$DIST/boot.img"
@@ -14,54 +16,95 @@ fail() {
 }
 
 case "$ROOT_LABEL" in
-    KSUN|KernelSU-Next) MANAGER_NAME="KernelSU-Next" ;;
-    FINASU|FinaSU) MANAGER_NAME="FinaSU" ;;
-    SUKISU|SukiSU-Nova) MANAGER_NAME="SukiSU-Nova" ;;
-    KAZESU|KazeSU) MANAGER_NAME="KazeSU" ;;
-    BAKASU|BakaSU) MANAGER_NAME="BakaSU" ;;
+    KSUN|KernelSU-Next|FINASU|FinaSU|SUKISU|SukiSU-Nova|KAZESU|KazeSU|BAKASU|BakaSU) ;;
     *) fail "Unsupported root-manager label: $ROOT_LABEL" ;;
 esac
 
 case "$KERNEL_RELEASE" in
-    6.6.127|6.6.127-*) KERNEL_VERSION="6.6.127" ;;
+    6.6.127|6.6.127-*) ;;
     *) fail "Unexpected kernel release: $KERNEL_RELEASE" ;;
 esac
 
-[[ -s "$BOOT_IMAGE" ]] || fail "Repacked boot image is missing or empty: $BOOT_IMAGE"
+[[ -s "$BOOT_IMAGE" ]] || fail "Missing boot.img"
 [[ "$(head -c 8 "$BOOT_IMAGE")" == "ANDROID!" ]] ||
-    fail "Boot image does not have a valid Android boot-image header: $BOOT_IMAGE"
-[[ -s "$ANYKERNEL_ZIP" ]] || fail "AnyKernel ZIP is missing or empty: $ANYKERNEL_ZIP"
-[[ "$ANYKERNEL_ZIP" == *.zip ]] || fail "AnyKernel package must be a ZIP file: $ANYKERNEL_ZIP"
-command -v zip >/dev/null 2>&1 || fail "Required tool 'zip' was not found."
-command -v unzip >/dev/null 2>&1 || fail "Required tool 'unzip' was not found."
-command -v tar >/dev/null 2>&1 || fail "Required tool 'tar' was not found."
+    fail "Invalid Android boot image"
+
+[[ -s "$ANYKERNEL_ZIP" ]] || fail "Missing AnyKernel ZIP"
+[[ "$ANYKERNEL_ZIP" == *.zip ]] || fail "AnyKernel package must be a ZIP"
+
+for tool in zip unzip tar; do
+    command -v "$tool" >/dev/null 2>&1 || fail "Missing tool: $tool"
+done
+
 unzip -tq "$ANYKERNEL_ZIP" >/dev/null ||
-    fail "AnyKernel ZIP failed ZIP validation: $ANYKERNEL_ZIP"
+    fail "AnyKernel ZIP validation failed"
 
-TAR_NAME="SM-A146P-${MANAGER_NAME}-${KERNEL_VERSION}-MIKU.tar"
-OUTPUT_NAME="SM-A146P-${MANAGER_NAME}-${KERNEL_VERSION}-MIKU-OUTPUT.zip"
-TEMP_DIR="$(mktemp -d "$DIST/.package-build-output.XXXXXX")"
+AK_NAME="$(basename "$ANYKERNEL_ZIP")"
+
+[[ "$AK_NAME" == MIKU-SM-A146P-*.zip ]] ||
+    fail "Unexpected AnyKernel filename: $AK_NAME"
+
+# Derive all output names from the existing AnyKernel filename.
+OUTPUT_NAME="${AK_NAME#MIKU-}"
+OUTPUT_STEM="${OUTPUT_NAME%.zip}"
+PACKAGE_ID="${OUTPUT_STEM%%-BUILT-IN*}"
+
+[[ "$OUTPUT_NAME" == SM-A146P-*.zip ]] ||
+    fail "Could not derive output filename"
+
+[[ "$PACKAGE_ID" != "$OUTPUT_STEM" ]] ||
+    fail "Could not derive package identifier"
+
+TAR_NAME="${PACKAGE_ID}-boot.tar"
+ANYKERNEL_NAME="${PACKAGE_ID}-anykernel3.zip"
+
+TEMP_DIR="$(mktemp -d "$DIST/.package-output.XXXXXX")"
 trap 'rm -rf "$TEMP_DIR"' EXIT
-TEMP_ZIP="$TEMP_DIR/$OUTPUT_NAME"
+
 TEMP_TAR="$TEMP_DIR/$TAR_NAME"
+TEMP_AK="$TEMP_DIR/$ANYKERNEL_NAME"
+TEMP_ZIP="$TEMP_DIR/$OUTPUT_NAME"
 
-tar --format=ustar -cf "$TEMP_TAR" -C "$DIST" boot.img ||
-    fail "Could not create Odin TAR archive: $TAR_NAME"
-TAR_ENTRIES="$(tar -tf "$TEMP_TAR")"
-[[ "$TAR_ENTRIES" == "boot.img" ]] ||
-    fail "Odin TAR archive does not contain exactly boot.img: $TAR_NAME"
+# Create Odin TAR containing boot.img.
+tar --format=ustar -cf "$TEMP_TAR" -C "$DIST" boot.img
+
+[[ "$(tar -tf "$TEMP_TAR")" == "boot.img" ]] ||
+    fail "Invalid TAR contents"
+
 tar -xOf "$TEMP_TAR" boot.img | cmp - "$BOOT_IMAGE" ||
-    fail "Odin TAR boot.img does not match the generated boot image: $TAR_NAME"
+    fail "TAR boot.img does not match generated boot.img"
 
-zip -j -q "$TEMP_ZIP" "$BOOT_IMAGE" "$TEMP_TAR" "$ANYKERNEL_ZIP" ||
-    fail "Could not create outer build archive: $OUTPUT_NAME"
+# Rename the AnyKernel package inside the final archive.
+cp "$ANYKERNEL_ZIP" "$TEMP_AK"
+
+# Final archive contains only TAR and AnyKernel ZIP.
+(
+    cd "$TEMP_DIR"
+    zip -q "$TEMP_ZIP" "$TAR_NAME" "$ANYKERNEL_NAME"
+)
+
 unzip -tq "$TEMP_ZIP" >/dev/null ||
-    fail "Outer build archive failed ZIP validation: $OUTPUT_NAME"
+    fail "Final OUTPUT ZIP validation failed"
 
-EXPECTED_ENTRIES="$(printf '%s\n%s\n%s' boot.img "$TAR_NAME" "$(basename "$ANYKERNEL_ZIP")")"
-ACTUAL_ENTRIES="$(unzip -Z1 "$TEMP_ZIP")"
-[[ "$ACTUAL_ENTRIES" == "$EXPECTED_ENTRIES" ]] ||
-    fail "Outer archive entries do not match the expected boot.img, Odin TAR, and AnyKernel ZIP."
+EXPECTED="$(printf '%s\n%s' "$TAR_NAME" "$ANYKERNEL_NAME")"
+ACTUAL="$(unzip -Z1 "$TEMP_ZIP")"
+
+[[ "$ACTUAL" == "$EXPECTED" ]] ||
+    fail "Unexpected OUTPUT ZIP contents: $ACTUAL"
+
+# Validate the TAR inside the final ZIP.
+unzip -p "$TEMP_ZIP" "$TAR_NAME" > "$TEMP_DIR/verify.tar"
+
+[[ "$(tar -tf "$TEMP_DIR/verify.tar")" == "boot.img" ]] ||
+    fail "Invalid embedded Odin TAR"
+
+tar -xOf "$TEMP_DIR/verify.tar" boot.img | cmp - "$BOOT_IMAGE" ||
+    fail "Embedded TAR boot.img verification failed"
+
+# Validate the renamed AnyKernel ZIP.
+unzip -p "$TEMP_ZIP" "$ANYKERNEL_NAME" | cmp - "$ANYKERNEL_ZIP" ||
+    fail "Embedded AnyKernel ZIP does not match original"
 
 mv -f "$TEMP_ZIP" "$DIST/$OUTPUT_NAME"
+
 echo "$OUTPUT_NAME"

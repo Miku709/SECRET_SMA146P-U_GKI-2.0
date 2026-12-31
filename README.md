@@ -24,3 +24,20 @@ KSU=next CLANG_DIR="$HOME/clang" \
 The build produces `out/dist/Image`, the final kernel configuration and
 release metadata. GitHub Actions additionally uploads one root-flavor-specific
 AnyKernel ZIP and a build manifest per selected flavor.
+
+## Automated pre-releases
+
+The separate **Kernel Pre-release** workflow runs automatically for pushes to
+the `Main` release branch, or manually through **Actions**. Manual runs default
+to `workflow` (Test Build): all five supported root-manager variants are built,
+their flashable ZIPs are validated and uploaded as workflow artifacts, and a
+version/release-notes preview is generated without creating a tag or release.
+Choose `prerelease` only to publish.
+
+Publishing uses the same kernel build and packaging scripts, creates a new
+semantic version tag from existing version tags and commit messages, then
+publishes a GitHub pre-release with the five flashable ZIPs attached. Breaking
+changes increment the major version, `feat` commits increment the minor
+version, and other changes increment the patch version. The first version is
+`v1.0.0`. The existing **BUILD / BULLSHT** workflow remains available and is
+unchanged.
